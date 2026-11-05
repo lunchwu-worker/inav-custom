@@ -255,9 +255,9 @@ static void max7456WaitUntilNoBusy(void)
 // changes were successfully performed.
 static bool max7456OSDSetEnabled(bool enabled)
 {
-    if (enabled && !(state.registers.vm0 | OSD_ENABLE)) {
+    if (enabled && !(state.registers.vm0 & OSD_ENABLE)) {
         state.registers.vm0 |= OSD_ENABLE;
-    } else if (!enabled && (state.registers.vm0 | OSD_ENABLE)) {
+    } else if (!enabled && (state.registers.vm0 & OSD_ENABLE)) {
         state.registers.vm0 &= ~OSD_ENABLE;
     } else {
         // No changes needed
@@ -381,7 +381,7 @@ static bool MS7456ClockConfig(bool u8_mode, unsigned short u16_htotal, unsigned 
         busWrite(state.dev, 0x71, u8_reg_dat);
         u16_reg_dat = Fvco * (u8_reg_dat + 1) / (27000000UL / 10000) - 5;
 
-        busRead(state.dev, 0x78, &regVal);
+        busRead(state.dev, 0x78 | MAX7456ADD_READ, &regVal);
         regVal &= ~0xF0;
         busWrite(state.dev, 0x78, (uint8_t)(u16_reg_dat << 4) | regVal);
         busWrite(state.dev, 0x79, (uint8_t)(u16_reg_dat >> 4));
@@ -508,11 +508,11 @@ void max7456Init(const videoSystem_e videoSystem)
         uint8_t id1, id2;
 
         busWrite(state.dev, MAX7456ADD_CMAL, (1 << 6)); // CA[8] bit
-        busRead(state.dev, MAX7456ADD_CMAL, &cmal);
+        busRead(state.dev, MAX7456ADD_CMAL | MAX7456ADD_READ, &cmal);
 
         if (cmal & (1 << 6)) {
-            busRead(state.dev, MS7456ADD_ID1, &id1);
-            busRead(state.dev, MS7456ADD_ID2, &id2);
+            busRead(state.dev, MS7456ADD_ID1 | MAX7456ADD_READ, &id1);
+            busRead(state.dev, MS7456ADD_ID2 | MAX7456ADD_READ, &id2);
             if (id1 == MS7456_ID1 && id2 == MS7456_ID2) {
                 state.deviceType = MAX7456_DEVICE_TYPE_MS;
             } else {
