@@ -193,6 +193,8 @@ bool spiInitDevice(SPIDevice device, bool leadingEdge)
     spi_init_struct.clock_polarity = SPI_CLOCK_POLARITY_HIGH;
     spi_init_struct.clock_phase = SPI_CLOCK_PHASE_2EDGE;
 
+	leadingEdge = 1;//add for ms7456
+	
     if (leadingEdge) {
         // SPI_MODE0
        spi_init_struct.clock_polarity = SPI_CLOCK_POLARITY_LOW;

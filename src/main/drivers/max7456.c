@@ -164,6 +164,16 @@
 #define MAX7456ADD_STAT         0xA0
 #define MAX7456ADD_CMDO         0xC0
 
+// MS7456 新增定义
+#define MS7456_ID1              0x40
+#define MS7456_ID2              0x0A
+#define MS7456ADD_ID1           0x0E
+#define MS7456ADD_ID2           0x0F
+
+#define MAX7456_DEVICE_TYPE_MAX 0
+#define MAX7456_DEVICE_TYPE_AT  1
+#define MAX7456_DEVICE_TYPE_MS  2
+
 #define NVM_RAM_SIZE            54
 #define READ_NVR                0x50
 #define WRITE_NVR               0xA0
@@ -204,6 +214,7 @@ typedef struct max7456State_s {
     videoSystem_e videoSystem;
     bool isInitialized;
     bool mutex;
+    uint8_t deviceType;          // MS7456 新增
     max7456Registers_t registers;
 } max7456State_t;
 
@@ -240,8 +251,8 @@ static void max7456WaitUntilNoBusy(void)
     }
 }
 
-// Sets wether the OSD drawing is enabled. Returns true iff
-// changes were succesfully performed.
+// Sets whether the OSD drawing is enabled. Returns true iff
+// changes were successfully performed.
 static bool max7456OSDSetEnabled(bool enabled)
 {
     if (enabled && !(state.registers.vm0 | OSD_ENABLE)) {
@@ -319,6 +330,80 @@ uint8_t max7456GetRowsCount(void)
     return MAX7456_LINES_NTSC;
 }
 
+// MS7456 时钟配置
+static bool MS7456ClockConfig(bool u8_mode, unsigned short u16_htotal, unsigned short u16_pixclk)
+{
+    const uint8_t Decimal_value[25] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 24, 28, 36, 40, 48, 56, 72, 80, 112, 144 };
+    const uint8_t Hexadecimal_value[25] = { 0x0, 0x1, 0x24, 0x81, 0x40, 0xA4, 0x48, 0x82, 0x74, 0x41, 0xA5, 0xC8, 0x83, 0xF4, 0xC1, 0xA6, 0xC9, 0xF5, 0xC2, 0xA7, 0xCA, 0xF6, 0xC3, 0xCB, 0xF7 };
+    uint32_t Fvco;
+    bool result = false;
+    uint8_t u8_reg_dat = 0;
+    uint16_t u16_reg_dat;
+    uint8_t u8_input_sel;
+    signed char i;
+    uint8_t regVal;
+
+    busWrite(state.dev, 0x6E, 0x00);
+    busWrite(state.dev, 0x6D, 0x10);
+    busWrite(state.dev, 0x6E, 0x80);
+
+    if (u8_mode) {
+        u8_input_sel = 0;
+        u8_reg_dat = 0x02;
+    } else {
+        u8_input_sel = 0x02;
+        u8_reg_dat = 0x09;
+        u16_htotal = (u16_pixclk * 10000 / 16875) >> 2;      //16875 = 27000000/0x640
+        busWrite(state.dev, 0x7B, 0x64);
+    }
+
+    u16_htotal -= 1;
+    busWrite(state.dev, 0x77, (uint8_t)u16_htotal);
+    busWrite(state.dev, 0x78, (uint8_t)(u16_htotal >> 8));
+
+    for (i = 24; i >= 0; i--) {
+        Fvco = (uint32_t)u16_pixclk * (uint32_t)Decimal_value[i];
+        if (Fvco >= 60000UL && Fvco < 84000UL) {
+            busWrite(state.dev, 0x6D, 0x00 | u8_input_sel);
+            busWrite(state.dev, 0x7C, 0x00 | u8_reg_dat);
+            result = true;
+            break;
+        }
+    }
+
+    if (i < 0) {
+        return false;
+    }
+
+    if (result) {
+        busWrite(state.dev, 0x70, Hexadecimal_value[i]);
+        u8_reg_dat = (27000000UL / 10000) / 100 / 3 - 1;
+        busWrite(state.dev, 0x71, u8_reg_dat);
+        u16_reg_dat = Fvco * (u8_reg_dat + 1) / (27000000UL / 10000) - 5;
+
+        busRead(state.dev, 0x78, &regVal);
+        regVal &= ~0xF0;
+        busWrite(state.dev, 0x78, (uint8_t)(u16_reg_dat << 4) | regVal);
+        busWrite(state.dev, 0x79, (uint8_t)(u16_reg_dat >> 4));
+    }
+
+    if (Decimal_value[i] <= 7) {
+        u8_reg_dat = 1;
+    } else if (Decimal_value[i] <= 14) {
+        u8_reg_dat = 2;
+    } else {
+        u8_reg_dat = 3;
+    }
+    busWrite(state.dev, 0x74, u8_reg_dat);
+    busWrite(state.dev, 0x76, 0x2D);
+    busWrite(state.dev, 0x75, 0x0C);
+    busWrite(state.dev, 0x6D, 0x40 | u8_input_sel);
+    busWrite(state.dev, 0x6E, 0x81);
+    delay(10);
+
+    return result;
+}
+
 //because MAX7456 need some time to detect video system etc. we need to wait for a while to initialize it at startup
 //and in case of restart we need to reinitialize chip. Note that we can't touch osdCharacterGridBuffer here, since
 //it might already have some data by the first time this function is called.
@@ -327,7 +412,6 @@ static void max7456ReInit(void)
     uint8_t buf[2 * 2];
     int bufPtr = 0;
     uint8_t statVal;
-
 
     // Check if device is available
     if (state.dev == NULL) {
@@ -358,11 +442,23 @@ static void max7456ReInit(void)
             }
     }
 
+    // MS7456: 根据视频制式配置时钟
+    if (state.deviceType == MAX7456_DEVICE_TYPE_MS) {
+        if (vm0Mode & VIDEO_MODE_PAL) {
+            MS7456ClockConfig(true, 1728, 2700);
+        } else {
+            MS7456ClockConfig(true, 1716, 2700);
+        }
+    }
+
     state.registers.vm0 = vm0Mode | OSD_ENABLE;
 
     // Enable OSD drawing and clear the display
     bufPtr = max7456PrepareBuffer(buf, sizeof(buf), bufPtr, MAX7456ADD_VM0, state.registers.vm0);
-    bufPtr = max7456PrepareBuffer(buf, sizeof(buf), bufPtr, MAX7456ADD_DMM, DMM_CLEAR_DISPLAY);
+    // MS7456: DMM_CLEAR_DISPLAY 可能不支持，跳过清屏命令
+    if (state.deviceType != MAX7456_DEVICE_TYPE_MS) {
+        bufPtr = max7456PrepareBuffer(buf, sizeof(buf), bufPtr, MAX7456ADD_DMM, DMM_CLEAR_DISPLAY);
+    }
 
     // Transfer data to SPI
     busTransfer(state.dev, NULL, buf, bufPtr);
@@ -406,6 +502,27 @@ void max7456Init(const videoSystem_e videoSystem)
         (state.registers.vm0 | MAX7456_RESET) &&
         millis() < timeout);
 
+    // MS7456: 检测设备类型
+    {
+        uint8_t cmal;
+        uint8_t id1, id2;
+
+        busWrite(state.dev, MAX7456ADD_CMAL, (1 << 6)); // CA[8] bit
+        busRead(state.dev, MAX7456ADD_CMAL, &cmal);
+
+        if (cmal & (1 << 6)) {
+            busRead(state.dev, MS7456ADD_ID1, &id1);
+            busRead(state.dev, MS7456ADD_ID2, &id2);
+            if (id1 == MS7456_ID1 && id2 == MS7456_ID2) {
+                state.deviceType = MAX7456_DEVICE_TYPE_MS;
+            } else {
+                state.deviceType = MAX7456_DEVICE_TYPE_AT;
+            }
+        } else {
+            state.deviceType = MAX7456_DEVICE_TYPE_MAX;
+        }
+    }
+
     // Set all rows to same charactor black/white level. We
     // can do this without finding wether the display is PAL
     // NTSC because all the brightness registers can be written
@@ -418,6 +535,13 @@ void max7456Init(const videoSystem_e videoSystem)
     // Set the blink duty cycle
     bufPtr = max7456PrepareBuffer(buf, sizeof(buf), bufPtr, MAX7456ADD_VM1, BLINK_DUTY_CYCLE_50_50 | BLINK_TIME_3 | BACKGROUND_BRIGHTNESS_28);
     busTransfer(state.dev, NULL, buf, bufPtr);
+
+    // MS7456: 专用初始化寄存器
+    if (state.deviceType == MAX7456_DEVICE_TYPE_MS) {
+        busWrite(state.dev, MAX7456ADD_OSDM, 0x00);    // Rise and Fall Time
+        busWrite(state.dev, 0x58, 0x45);               // SW bypass en
+        busWrite(state.dev, 0x61, 0x13);               // OSD enable delay
+    }
 }
 
 void max7456ClearScreen(void)
@@ -483,10 +607,46 @@ void max7456Write(uint8_t x, uint8_t y, const char *buff, uint8_t mode)
     }
 }
 
+// MS7456 逐字符刷新路径
+static bool max7456DrawScreenPartialMS(void)
+{
+    bool drew = false;
+
+    for (size_t pos = 0; pos < ARRAYLEN(osdCharacterGridBuffer); pos++) {
+        if (!bitArrayGet(screenIsDirty, pos)) {
+            continue;
+        }
+
+        uint8_t chr = CHAR_BYTE(osdCharacterGridBuffer[pos]);
+        if (chr == 0xff) {
+            chr = ' ';
+        }
+
+        // 通过 max7456OSDSetEnabled 开关 OSD，保持 state.registers.vm0 同步
+        max7456OSDSetEnabled(false);
+
+        busWrite(state.dev, MAX7456ADD_DMAH, pos >> 8);
+        busWrite(state.dev, MAX7456ADD_DMAL, pos & 0xff);
+        busWrite(state.dev, MAX7456ADD_DMDI, chr);
+
+        max7456OSDSetEnabled(true);
+
+        bitArrayClr(screenIsDirty, pos);
+        drew = true;
+    }
+
+    return drew;
+}
+
 // Must be called with the lock held. Returns whether any new characters
 // were drawn.
 static bool max7456DrawScreenPartial(void)
 {
+    // MS7456 走独立的逐字符路径
+    if (state.deviceType == MAX7456_DEVICE_TYPE_MS) {
+        return max7456DrawScreenPartialMS();
+    }
+
     uint8_t spiBuff[MAX_CHARS2UPDATE * BYTES_PER_CHAR2UPDATE];
     int bufPtr = 0;
     size_t pos;
@@ -633,17 +793,20 @@ void max7456RefreshAll(void)
 
     if (max7456TryLock()) {
 
-        // Issue an OSD clear command
-        busRead(state.dev, MAX7456ADD_DMM | MAX7456ADD_READ, &dmm);
-        busWrite(state.dev, MAX7456ADD_DMM, state.registers.dmm | DMM_CLEAR_DISPLAY);
+        // MS7456: 不支持 DMM_CLEAR_DISPLAY，跳过清屏命令
+        if (state.deviceType != MAX7456_DEVICE_TYPE_MS) {
+            // Issue an OSD clear command
+            busRead(state.dev, MAX7456ADD_DMM | MAX7456ADD_READ, &dmm);
+            busWrite(state.dev, MAX7456ADD_DMM, state.registers.dmm | DMM_CLEAR_DISPLAY);
 
-        // Wait for clear to complete (20us)
-        while (1) {
-             busRead(state.dev, MAX7456ADD_DMM | MAX7456ADD_READ, &dmm);
-             if (!(dmm & DMM_CLEAR_DISPLAY)) {
-                 state.registers.dmm = dmm;
-                 break;
-             }
+            // Wait for clear to complete (20us)
+            while (1) {
+                 busRead(state.dev, MAX7456ADD_DMM | MAX7456ADD_READ, &dmm);
+                 if (!(dmm & DMM_CLEAR_DISPLAY)) {
+                     state.registers.dmm = dmm;
+                     break;
+                 }
+            }
         }
 
         // Mark non-blank characters as dirty
