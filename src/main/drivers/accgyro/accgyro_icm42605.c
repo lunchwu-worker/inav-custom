@@ -219,9 +219,11 @@ static bool icm42605DeviceDetect(busDevice_t * dev)
         busRead(dev, MPU_RA_WHO_AM_I, &tmp);
 
         switch (tmp) {
-            /* ICM42605 and ICM42688P share the register structure*/
+            /* ICM42605, ICM42688P, IIM42652 and ICM40608 share the register structure*/
             case ICM42605_WHO_AM_I_CONST:
             case ICM42688P_WHO_AM_I_CONST:
+            case IIM42652_WHO_AM_I_CONST:
+            case ICM40608_WHO_AM_I_CONST:
                 return true;
 
             default:
