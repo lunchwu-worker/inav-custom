@@ -87,6 +87,8 @@ main_sources(COMMON_SRC
     drivers/accgyro/accgyro_icm20689.h
     drivers/accgyro/accgyro_icm42605.c
     drivers/accgyro/accgyro_icm42605.h
+    drivers/accgyro/accgyro_icm42607.c
+    drivers/accgyro/accgyro_icm42607.h
     drivers/accgyro/accgyro_mpu.c
     drivers/accgyro/accgyro_mpu.h
     drivers/accgyro/accgyro_mpu6000.c
@@ -97,6 +99,8 @@ main_sources(COMMON_SRC
     drivers/accgyro/accgyro_mpu9250.h
     drivers/accgyro/accgyro_lsm6dxx.c
     drivers/accgyro/accgyro_lsm6dxx.h
+    drivers/accgyro/accgyro_lsm6dsv16x.c
+    drivers/accgyro/accgyro_lsm6dsv16x.h
 
     drivers/adc.c
     drivers/adc.h
